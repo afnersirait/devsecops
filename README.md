@@ -380,12 +380,6 @@ We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for deta
 - [Falco Documentation](https://falco.org/docs/)
 - [CIS Benchmarks](https://www.cisecurity.org/cis-benchmarks/)
 
-## 📧 Support
-
-- **Issues**: [GitHub Issues](https://github.com/yourusername/devsecops/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/yourusername/devsecops/discussions)
-- **Email**: security@yourcompany.com
-
 ## Acknowledgments
 
 - Aqua Security for Trivy
