@@ -1,0 +1,51 @@
+FROM python:3.11-slim AS base
+
+LABEL maintainer="security@yourcompany.com"
+LABEL description="DevSecOps Security Scanner"
+LABEL version="1.0.0"
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+FROM base AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    g++ \
+    make \
+    curl \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --user --no-warn-script-location -r requirements.txt
+
+FROM base AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+
+RUN useradd -m -u 1000 -s /bin/bash scanner && \
+    chown -R scanner:scanner /app
+
+COPY --from=builder --chown=scanner:scanner /root/.local /home/scanner/.local
+COPY --chown=scanner:scanner . .
+
+USER scanner
+
+ENV PATH=/home/scanner/.local/bin:$PATH
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD python -c "import sys; sys.exit(0)"
+
+ENTRYPOINT ["python"]
+CMD ["-m", "src.scanner"]

@@ -1,0 +1,13 @@
+# Trivy Ignore File
+# Add CVE IDs that should be ignored during scans
+# Format: CVE-YYYY-NNNNN
+
+# Example: Ignore specific CVEs with justification
+# CVE-2023-12345 - False positive, not applicable to our use case
+# CVE-2023-67890 - Accepted risk, documented in security review
+
+# Development dependencies (non-production)
+# CVE-2023-XXXXX - Only affects development environment
+
+# Temporary ignores (add expiration date)
+# CVE-2024-11111 - Temporary ignore until 2024-03-01, waiting for upstream fix

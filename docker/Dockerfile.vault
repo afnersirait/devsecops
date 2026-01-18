@@ -1,0 +1,29 @@
+FROM hashicorp/vault:1.15 AS base
+
+LABEL maintainer="security@yourcompany.com"
+LABEL description="HashiCorp Vault for Secret Management"
+LABEL version="1.15.0"
+
+USER root
+
+RUN apk add --no-cache \
+    ca-certificates \
+    curl \
+    jq \
+    bash
+
+COPY config/vault/vault-config.hcl /vault/config/vault-config.hcl
+COPY config/vault/policies/ /vault/policies/
+
+RUN mkdir -p /vault/data /vault/logs /vault/config/tls && \
+    chown -R vault:vault /vault
+
+USER vault
+
+EXPOSE 8200 8201
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+    CMD vault status || exit 1
+
+ENTRYPOINT ["vault"]
+CMD ["server", "-config=/vault/config/vault-config.hcl"]

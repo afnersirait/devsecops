@@ -1,0 +1,290 @@
+stages:
+  - pre-scan
+  - build
+  - scan
+  - test
+  - compliance
+  - report
+  - deploy
+
+variables:
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+  TRIVY_VERSION: "0.48.0"
+  SONAR_SCANNER_VERSION: "5.0.1.3006"
+  SECURE_LOG_LEVEL: "info"
+
+.security_template: &security_template
+  image: alpine:latest
+  before_script:
+    - apk add --no-cache curl jq
+
+secret-detection:
+  <<: *security_template
+  stage: pre-scan
+  script:
+    - echo "Running secret detection..."
+    - |
+      docker run --rm -v $(pwd):/scan \
+        zricethezav/gitleaks:latest \
+        detect --source /scan --report-path /scan/gitleaks-report.json || true
+    - |
+      if [ -f gitleaks-report.json ]; then
+        if [ $(jq length gitleaks-report.json) -gt 0 ]; then
+          echo "Secrets detected! Review gitleaks-report.json"
+          exit 1
+        fi
+      fi
+  artifacts:
+    reports:
+      secret_detection: gitleaks-report.json
+    paths:
+      - gitleaks-report.json
+    expire_in: 1 week
+  allow_failure: false
+
+dependency-scanning:
+  image: python:3.11-slim
+  stage: pre-scan
+  script:
+    - pip install safety pip-audit
+    - pip install -r requirements.txt
+    - safety check --json --output safety-report.json || true
+    - pip-audit --format json --output pip-audit-report.json || true
+    - |
+      docker run --rm -v $(pwd):/src \
+        owasp/dependency-check:latest \
+        --scan /src \
+        --format JSON \
+        --out /src/dependency-check-report.json || true
+  artifacts:
+    reports:
+      dependency_scanning: dependency-check-report.json
+    paths:
+      - safety-report.json
+      - pip-audit-report.json
+      - dependency-check-report.json
+    expire_in: 1 week
+
+sast-scanning:
+  image: sonarsource/sonar-scanner-cli:${SONAR_SCANNER_VERSION}
+  stage: scan
+  variables:
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
+    GIT_DEPTH: "0"
+  cache:
+    key: "${CI_JOB_NAME}"
+    paths:
+      - .sonar/cache
+  script:
+    - |
+      sonar-scanner \
+        -Dsonar.projectKey=${CI_PROJECT_NAME} \
+        -Dsonar.sources=. \
+        -Dsonar.host.url=${SONAR_HOST_URL} \
+        -Dsonar.login=${SONAR_TOKEN}
+  only:
+    - main
+    - develop
+    - merge_requests
+
+semgrep-scan:
+  image: returntocorp/semgrep:latest
+  stage: scan
+  script:
+    - semgrep --config=auto --json --output=semgrep-report.json . || true
+  artifacts:
+    reports:
+      sast: semgrep-report.json
+    paths:
+      - semgrep-report.json
+    expire_in: 1 week
+
+bandit-scan:
+  image: python:3.11-slim
+  stage: scan
+  script:
+    - pip install bandit
+    - bandit -r src/ -f json -o bandit-report.json || true
+  artifacts:
+    paths:
+      - bandit-report.json
+    expire_in: 1 week
+
+build-container:
+  image: docker:24-dind
+  stage: build
+  services:
+    - docker:24-dind
+  script:
+    - docker build -t ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA} -f docker/Dockerfile.scanner .
+    - docker save ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA} -o container-image.tar
+  artifacts:
+    paths:
+      - container-image.tar
+    expire_in: 1 day
+
+container-scanning:
+  image: docker:24-dind
+  stage: scan
+  services:
+    - docker:24-dind
+  dependencies:
+    - build-container
+  script:
+    - docker load -i container-image.tar
+    - |
+      docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+        aquasec/trivy:${TRIVY_VERSION} \
+        image --format json --output trivy-report.json \
+        --severity HIGH,CRITICAL \
+        ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA}
+    - |
+      docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+        anchore/grype:latest \
+        ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA} \
+        -o json --file grype-report.json || true
+  artifacts:
+    reports:
+      container_scanning: trivy-report.json
+    paths:
+      - trivy-report.json
+      - grype-report.json
+    expire_in: 1 week
+
+iac-scanning:
+  image: alpine:latest
+  stage: scan
+  before_script:
+    - apk add --no-cache curl
+  script:
+    - |
+      docker run --rm -v $(pwd):/src \
+        aquasec/tfsec:latest \
+        /src --format json --out /src/tfsec-report.json || true
+    - |
+      docker run --rm -v $(pwd):/src \
+        bridgecrew/checkov:latest \
+        -d /src --framework terraform kubernetes dockerfile \
+        -o json --output-file /src/checkov-report.json || true
+    - |
+      docker run --rm -v $(pwd):/src \
+        checkmarx/kics:latest \
+        scan -p /src -o /src/kics-results --report-formats json || true
+  artifacts:
+    paths:
+      - tfsec-report.json
+      - checkov-report.json
+      - kics-results/
+    expire_in: 1 week
+
+dast-scanning:
+  image: owasp/zap2docker-stable:latest
+  stage: test
+  script:
+    - mkdir -p /zap/wrk
+    - |
+      zap-baseline.py -t ${TEST_URL} \
+        -r zap-baseline-report.html \
+        -J zap-baseline-report.json || true
+  artifacts:
+    reports:
+      dast: zap-baseline-report.json
+    paths:
+      - zap-baseline-report.html
+      - zap-baseline-report.json
+    expire_in: 1 week
+  only:
+    - main
+    - develop
+
+compliance-check:
+  image: openpolicyagent/opa:latest
+  stage: compliance
+  script:
+    - opa test policies/ -v
+    - opa eval -d policies/ -i config/ --format pretty 'data.compliance' > opa-results.json
+  artifacts:
+    paths:
+      - opa-results.json
+    expire_in: 1 week
+
+cis-benchmark:
+  image: docker:24-dind
+  stage: compliance
+  services:
+    - docker:24-dind
+  script:
+    - |
+      docker run --rm --net host --pid host --userns host --cap-add audit_control \
+        -v /var/lib:/var/lib \
+        -v /var/run/docker.sock:/var/run/docker.sock \
+        -v /usr/lib/systemd:/usr/lib/systemd \
+        -v /etc:/etc \
+        aquasec/docker-bench:latest > cis-benchmark-report.txt || true
+  artifacts:
+    paths:
+      - cis-benchmark-report.txt
+    expire_in: 1 week
+
+sbom-generation:
+  image: anchore/syft:latest
+  stage: scan
+  dependencies:
+    - build-container
+  script:
+    - docker load -i container-image.tar
+    - syft ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA} -o spdx-json > sbom.spdx.json
+    - syft ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA} -o cyclonedx-json > sbom.cyclonedx.json
+  artifacts:
+    paths:
+      - sbom.spdx.json
+      - sbom.cyclonedx.json
+    expire_in: 30 days
+
+security-report:
+  image: python:3.11-slim
+  stage: report
+  dependencies:
+    - secret-detection
+    - dependency-scanning
+    - sast-scanning
+    - container-scanning
+    - iac-scanning
+    - compliance-check
+  script:
+    - pip install jinja2 pyyaml
+    - python scripts/reporting/generate-report.py --input . --output security-report.html
+  artifacts:
+    paths:
+      - security-report.html
+    expire_in: 30 days
+  when: always
+
+notify-slack:
+  image: alpine:latest
+  stage: report
+  before_script:
+    - apk add --no-cache curl
+  script:
+    - |
+      if [ "$CI_JOB_STATUS" == "failed" ]; then
+        curl -X POST -H 'Content-type: application/json' \
+          --data "{\"text\":\"🚨 Security scan failed for ${CI_PROJECT_NAME} on ${CI_COMMIT_REF_NAME}\"}" \
+          ${SLACK_WEBHOOK_URL}
+      fi
+  when: on_failure
+  only:
+    - main
+    - develop
+
+deploy-to-vault:
+  image: vault:latest
+  stage: deploy
+  script:
+    - export VAULT_ADDR=${VAULT_ADDR}
+    - export VAULT_TOKEN=${VAULT_TOKEN}
+    - vault kv put secret/${CI_PROJECT_NAME}/scan-results @security-report.html
+  only:
+    - main
+  when: manual

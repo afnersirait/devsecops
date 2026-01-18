@@ -1,0 +1,126 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scanner-config
+  namespace: devsecops
+data:
+  scan-config.yaml: |
+    scan:
+      schedule: "0 2 * * *"
+      severity: "HIGH,CRITICAL"
+      timeout: "30m"
+    
+    targets:
+      - type: container
+        registry: "docker.io"
+      - type: code
+        repository: "https://github.com/org/repo"
+      - type: iac
+        path: "/terraform"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: security-scanner
+  namespace: devsecops
+  labels:
+    app: security-scanner
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: security-scanner
+        spec:
+          serviceAccountName: scanner
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            fsGroup: 1000
+          containers:
+            - name: scanner
+              image: devsecops/scanner:latest
+              imagePullPolicy: Always
+              env:
+                - name: VAULT_ADDR
+                  value: "http://vault:8200"
+                - name: TRIVY_SERVER
+                  value: "http://trivy-server:8080"
+                - name: SCAN_MODE
+                  value: "full"
+              volumeMounts:
+                - name: scanner-config
+                  mountPath: /app/config
+                - name: scan-results
+                  mountPath: /app/reports
+              resources:
+                requests:
+                  memory: "512Mi"
+                  cpu: "500m"
+                limits:
+                  memory: "2Gi"
+                  cpu: "2000m"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+          volumes:
+            - name: scanner-config
+              configMap:
+                name: scanner-config
+            - name: scan-results
+              persistentVolumeClaim:
+                claimName: scan-results-pvc
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scanner
+  namespace: devsecops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scanner
+  namespace: devsecops
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scanner
+  namespace: devsecops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scanner
+subjects:
+  - kind: ServiceAccount
+    name: scanner
+    namespace: devsecops
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: scan-results-pvc
+  namespace: devsecops
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 50Gi

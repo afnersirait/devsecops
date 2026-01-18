@@ -1,0 +1,89 @@
+timeout: 10m
+cache:
+  dir: /tmp/trivy-cache
+  ttl: 24h
+
+db:
+  repository: ghcr.io/aquasecurity/trivy-db
+  skip-update: false
+
+java-db:
+  repository: ghcr.io/aquasecurity/trivy-java-db
+  skip-update: false
+
+severity:
+  - CRITICAL
+  - HIGH
+  - MEDIUM
+
+vulnerability:
+  type:
+    - os
+    - library
+  ignore-unfixed: false
+
+secret:
+  config: config/trivy/secret-config.yaml
+
+license:
+  full: true
+  ignored:
+    - MIT
+    - Apache-2.0
+    - BSD-3-Clause
+
+output:
+  format: json
+  template: "@contrib/html.tpl"
+
+exit-code: 1
+
+ignore-policy: config/trivy/.trivyignore
+
+scan:
+  skip-dirs:
+    - node_modules
+    - vendor
+    - .git
+    - .venv
+    - venv
+    - __pycache__
+  skip-files:
+    - "**/*.md"
+    - "**/*.txt"
+    - "**/test_*.py"
+    - "**/*_test.go"
+
+file-patterns:
+  - "*.py"
+  - "*.js"
+  - "*.ts"
+  - "*.go"
+  - "*.java"
+  - "Dockerfile*"
+  - "*.yaml"
+  - "*.yml"
+  - "*.json"
+
+misconfig:
+  include-non-failures: false
+  helm-values:
+    - values.yaml
+  terraform-vars:
+    - terraform.tfvars
+
+rego:
+  skip-policy-update: false
+  trace: false
+  policy-namespaces:
+    - user
+
+report:
+  format: all
+  output: reports/
+
+compliance:
+  spec:
+    - cis-1.6.0
+    - pci-dss-4.0
+    - nist-800-53
